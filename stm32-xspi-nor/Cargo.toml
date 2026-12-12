@@ -2,10 +2,10 @@
 name = "stm32-xspi-nor"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.87"
 license = "Apache-2.0"
 authors = ["kaidokert <kaidokert@gmail.com>"]
-description = "embedded-storage NOR flash driver for STM32 QUADSPI and OCTOSPI in single-line indirect mode"
+description = "embedded-storage NOR flash driver for STM32 QUADSPI and OCTOSPI"
 readme = "../README.md"
 repository = "https://github.com/kaidokert/stm32-xspi-nor-rs"
 keywords = ["no-std", "embedded-storage", "stm32", "nor-flash", "qspi"]

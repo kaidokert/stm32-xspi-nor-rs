@@ -1,4 +1,4 @@
-//! STM32H735 OCTOSPI1 in single-line indirect mode via the `stm32h7` PAC.
+//! STM32H735 OCTOSPI1 driver via the `stm32h7` PAC.
 //!
 //! Assumes exclusive access to the `OCTOSPI1` peripheral while [`Octospi1`] is used.
 
@@ -89,7 +89,7 @@ impl ConfigRegisters for Registers {
                 .bits(csht)
                 .mtyp()
                 .bits(0)
-                // Bypass delay block; DQS is unused in single-line mode.
+                // Bypass delay block; DQS is unused.
                 .dlybyp()
                 .set_bit()
         });
@@ -153,8 +153,7 @@ pub struct Octospi1 {
 }
 
 impl Octospi1 {
-    /// Configures OCTOSPI1 for part `D` in single-line indirect mode with bus clock
-    /// `kernel_clock / (prescaler + 1)`.
+    /// Configures OCTOSPI1 for part `D` with bus clock `kernel_clock / (prescaler + 1)`.
     ///
     /// Aborts any active or memory-mapped transfer before configuring `DCR1`–`DCR4` and clearing
     /// `TCR.DCYC` (preserving other `TCR` sampling fields). Clocks and pins must already be
@@ -204,8 +203,8 @@ impl Octospi1 {
         Err(NorError::Timeout)
     }
 
-    /// Starts one indirect command (`IR` triggers when there is no address phase; `AR`
-    /// triggers with an address; the first `DR` byte triggers indirect writes with data).
+    /// Starts one command (`IR` triggers with no address; `AR` triggers with an address;
+    /// the first `DR` byte triggers writes with data).
     fn start(command: Command, mode: Fmode, data_len: usize) -> Result<(), NorError> {
         let dl = if data_len != 0 {
             Some(u32::try_from(data_len - 1).map_err(|_| NorError::OutOfBounds)?)
