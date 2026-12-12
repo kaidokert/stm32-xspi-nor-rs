@@ -125,7 +125,16 @@ impl Ccr {
 }
 
 /// STM32 QUADSPI controller at register base address `BASE`.
-pub struct Quadspi<const BASE: usize>;
+///
+/// Direct transfers require a handle acquired during configuration.
+///
+/// ```compile_fail
+/// use stm32_xspi_nor::{Controller, Command, Opcode, quadspi::Quadspi};
+/// Quadspi::<1>::write(Command::bare(Opcode::WriteEnable), &[]).unwrap();
+/// ```
+pub struct Quadspi<const BASE: usize> {
+    _private: (),
+}
 
 /// STM32F7 and STM32L4 QUADSPI peripheral at `0xA000_1000`.
 pub type QuadspiA0001000 = Quadspi<0xA000_1000>;
@@ -137,7 +146,14 @@ impl<const BASE: usize> Quadspi<BASE> {
     /// Aborts any active or memory-mapped transfer before modifying `DCR` and `CR`.
     /// Clocks and pins must already be configured. Returns [`NorError::Timeout`] if the
     /// controller remains busy after aborting, leaving `DCR` and prescaler unchanged.
-    pub fn configure<D: NorPart>(prescaler: u8) -> Result<(), NorError> {
+    ///
+    /// # Safety
+    ///
+    /// The register block must be valid, aligned, clocked and exclusively owned
+    /// for the lifetime of the returned handle, including interrupt and DMA access.
+    /// No code or data may rely on memory mapping while this controller is in use.
+    /// `BASE` must be the address of the supported QUADSPI block.
+    pub unsafe fn configure<D: NorPart>(prescaler: u8) -> Result<Self, NorError> {
         const {
             assert!(D::CAPACITY.is_power_of_two() && D::CAPACITY >= 2);
             assert!(D::CAPACITY as u64 <= 1 << 32);
@@ -156,7 +172,7 @@ impl<const BASE: usize> Quadspi<BASE> {
             write_volatile(Self::reg(Reg::Dcr), fsize << Dcr::FSIZE_SHIFT | Dcr::CSHT_2);
             write_volatile(cr, u32::from(prescaler) << Cr::PRESCALER_SHIFT | Cr::EN);
         }
-        Ok(())
+        Ok(Self { _private: () })
     }
 
     fn reg(reg: Reg) -> *mut u32 {
@@ -236,7 +252,7 @@ impl<const BASE: usize> Quadspi<BASE> {
 }
 
 impl<const BASE: usize> Controller for Quadspi<BASE> {
-    fn read(command: Command, buf: &mut [u8]) -> Result<(), NorError> {
+    fn read(&mut self, command: Command, buf: &mut [u8]) -> Result<(), NorError> {
         Self::start(command, Fmode::IndirectRead, buf.len())?;
         for slot in buf.iter_mut() {
             Self::wait_flag(Sr::ftf)?;
@@ -246,7 +262,7 @@ impl<const BASE: usize> Controller for Quadspi<BASE> {
         Self::wait_flag(Sr::tcf)
     }
 
-    fn write(command: Command, data: &[u8]) -> Result<(), NorError> {
+    fn write(&mut self, command: Command, data: &[u8]) -> Result<(), NorError> {
         Self::start(command, Fmode::IndirectWrite, data.len())?;
         for &byte in data {
             Self::wait_flag(Sr::ftf)?;

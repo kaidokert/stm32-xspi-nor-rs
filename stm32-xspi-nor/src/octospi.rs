@@ -39,15 +39,17 @@ const fn devsize<D: NorPart>() -> u8 {
 ///
 /// # Safety
 ///
-/// The caller must have exclusive access to `RCC` (`AHB3ENR`) and `OCTOSPI1`.
-pub unsafe fn start<D: NorPart>(prescaler: u8) -> Result<(), NorError> {
+/// The caller must have exclusive access to RCC AHB3ENR during this call and
+/// uphold [`Octospi1::configure`] requirements throughout use of the handle.
+pub unsafe fn start<D: NorPart>(prescaler: u8) -> Result<Octospi1, NorError> {
     // SAFETY: caller guarantees exclusive access to RCC.
     let rcc = unsafe { &*RCC::ptr() };
     rcc.ahb3enr
         .modify(|_, w| w.octospi1en().set_bit().iomngren().set_bit());
     // Read back so the clock is active before the first peripheral register write.
     let _ = rcc.ahb3enr.read();
-    Octospi1::configure::<D>(prescaler)
+    // SAFETY: the caller reserves OCTOSPI1 and its pins.
+    unsafe { Octospi1::configure::<D>(prescaler) }
 }
 
 /// Register operations for [`configure_with`], abstracted so the sequence runs in host tests.
@@ -57,6 +59,7 @@ trait ConfigRegisters {
     fn disable(&mut self);
     fn write_dcr1(&mut self, devsize: u8, csht: u8);
     fn write_dcr2(&mut self, prescaler: u8);
+    fn clear_dummy_cycles(&mut self);
     fn enable(&mut self);
 }
 
@@ -98,6 +101,11 @@ impl ConfigRegisters for Registers {
             .write(|w| unsafe { w.prescaler().bits(prescaler) });
     }
 
+    fn clear_dummy_cycles(&mut self) {
+        // SAFETY: zero is a valid DCYC value. Keep the board's sampling settings.
+        regs().tcr.modify(|_, w| unsafe { w.dcyc().bits(0) });
+    }
+
     fn enable(&mut self) {
         regs().cr.write(|w| w.en().set_bit());
     }
@@ -116,6 +124,8 @@ fn configure_with<D: NorPart>(
     regs.disable();
     regs.write_dcr1(devsize, CSHT);
     regs.write_dcr2(prescaler);
+    // A previous memory-mapped read may have used dummy clocks.
+    regs.clear_dummy_cycles();
     regs.enable();
     Ok(())
 }
@@ -131,7 +141,9 @@ fn data_register() -> *mut u8 {
 }
 
 /// STM32H735 OCTOSPI1 controller.
-pub struct Octospi1;
+pub struct Octospi1 {
+    _private: (),
+}
 
 impl Octospi1 {
     /// Configures OCTOSPI1 for part `D` in single-line indirect mode with bus clock
@@ -140,8 +152,15 @@ impl Octospi1 {
     /// Aborts any active or memory-mapped transfer before modifying `DCR1` and `DCR2`.
     /// Clocks and pins must already be configured. Returns [`NorError::Timeout`] if the
     /// controller remains busy after aborting, leaving `DCR1` and `DCR2` unchanged.
-    pub fn configure<D: NorPart>(prescaler: u8) -> Result<(), NorError> {
-        configure_with::<D>(&mut Registers, prescaler)
+    ///
+    /// # Safety
+    ///
+    /// The register block must be valid, aligned, clocked and exclusively owned
+    /// for the lifetime of the returned handle, including interrupt and DMA access.
+    /// No code or data may rely on memory mapping while this controller is in use.
+    pub unsafe fn configure<D: NorPart>(prescaler: u8) -> Result<Self, NorError> {
+        configure_with::<D>(&mut Registers, prescaler)?;
+        Ok(Self { _private: () })
     }
 
     fn wait_not_busy() -> Result<(), NorError> {
@@ -217,7 +236,7 @@ impl Octospi1 {
 }
 
 impl Controller for Octospi1 {
-    fn read(command: Command, buf: &mut [u8]) -> Result<(), NorError> {
+    fn read(&mut self, command: Command, buf: &mut [u8]) -> Result<(), NorError> {
         Self::start(command, Fmode::IndirectRead, buf.len())?;
         for slot in buf.iter_mut() {
             Self::wait_flag(|sr| sr.ftf().bit_is_set())?;
@@ -227,7 +246,7 @@ impl Controller for Octospi1 {
         Self::wait_flag(|sr| sr.tcf().bit_is_set())
     }
 
-    fn write(command: Command, data: &[u8]) -> Result<(), NorError> {
+    fn write(&mut self, command: Command, data: &[u8]) -> Result<(), NorError> {
         Self::start(command, Fmode::IndirectWrite, data.len())?;
         for &byte in data {
             Self::wait_flag(|sr| sr.ftf().bit_is_set())?;
@@ -265,12 +284,14 @@ mod tests {
         Disable,
         Dcr1 { devsize: u8, csht: u8 },
         Dcr2 { prescaler: u8 },
+        ClearDummyCycles,
         Enable,
     }
 
     struct Fake {
         steps: Vec<Step>,
         busy_reads: u32,
+        tcr: u32,
     }
 
     impl ConfigRegisters for Fake {
@@ -297,6 +318,11 @@ mod tests {
             self.steps.push(Step::Dcr2 { prescaler });
         }
 
+        fn clear_dummy_cycles(&mut self) {
+            self.steps.push(Step::ClearDummyCycles);
+            self.tcr &= !0x1f;
+        }
+
         fn enable(&mut self) {
             self.steps.push(Step::Enable);
         }
@@ -306,8 +332,11 @@ mod tests {
         let mut fake = Fake {
             steps: Vec::new(),
             busy_reads,
+            tcr: (1 << 30) | (1 << 28) | 8,
         };
         let result = configure_with::<Mx25lm51245g>(&mut fake, prescaler);
+        let expected_dummy = if result.is_ok() { 0 } else { 8 };
+        assert_eq!(fake.tcr, (1 << 30) | (1 << 28) | expected_dummy);
         (result, fake.steps)
     }
 
@@ -326,6 +355,7 @@ mod tests {
                     csht: CSHT
                 },
                 Step::Dcr2 { prescaler: 7 },
+                Step::ClearDummyCycles,
                 Step::Enable,
             ]
         );

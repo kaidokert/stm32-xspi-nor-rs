@@ -50,9 +50,10 @@
 //!     fn idle() {}
 //! }
 //!
-//! // Configure peripheral clocks and GPIO alternate functions first.
-//! QuadspiA0001000::configure::<FlashPart>(3).unwrap();
-//! let mut flash = Nor::<QuadspiA0001000, Millis, FlashPart>::new();
+//! // SAFETY: board startup has enabled clocks and pins, and reserves this valid
+//! // QUADSPI block exclusively for this handle, including across interrupts.
+//! let controller = unsafe { QuadspiA0001000::configure::<FlashPart>(3) }.unwrap();
+//! let mut flash = Nor::<_, Millis, FlashPart>::new(controller);
 //! flash.check_part().unwrap();
 //!
 //! let mut buf = [0u8; 16];
@@ -113,6 +114,7 @@ impl Opcode {
     }
 }
 
+const SR_WEL: u8 = 0x02;
 const SR_WIP: u8 = 0x01;
 const SCUR_P_FAIL: u8 = 1 << 5;
 const SCUR_E_FAIL: u8 = 1 << 6;
@@ -177,19 +179,19 @@ pub enum Mutation {
 /// Busy-clear alone cannot detect a rejected program or erase on a protected sector.
 pub trait FailCheck {
     /// Clears stale error flags once the part is ready, before issuing a program or erase.
-    fn prepare<C: Controller>() -> Result<(), NorError> {
+    fn prepare<C: Controller>(_controller: &mut C) -> Result<(), NorError> {
         Ok(())
     }
 
     /// Checks whether `mutation` succeeded after the busy bit clears.
-    fn check<C: Controller>(mutation: Mutation) -> Result<(), NorError>;
+    fn check<C: Controller>(controller: &mut C, mutation: Mutation) -> Result<(), NorError>;
 }
 
 /// No vendor fail-flag check; any completed command is treated as applied.
 pub struct NoFlags;
 
 impl FailCheck for NoFlags {
-    fn check<C: Controller>(_: Mutation) -> Result<(), NorError> {
+    fn check<C: Controller>(_: &mut C, _: Mutation) -> Result<(), NorError> {
         Ok(())
     }
 }
@@ -201,13 +203,13 @@ impl FailCheck for NoFlags {
 pub struct MacronixSecurity;
 
 impl FailCheck for MacronixSecurity {
-    fn check<C: Controller>(mutation: Mutation) -> Result<(), NorError> {
+    fn check<C: Controller>(controller: &mut C, mutation: Mutation) -> Result<(), NorError> {
         let flag = match mutation {
             Mutation::Program => SCUR_P_FAIL,
             Mutation::Erase => SCUR_E_FAIL,
         };
         let mut security = [0; 1];
-        C::read(Command::bare(Opcode::ReadSecurity), &mut security)?;
+        controller.read(Command::bare(Opcode::ReadSecurity), &mut security)?;
         if security[0] & flag != 0 {
             Err(NorError::Rejected)
         } else {
@@ -223,18 +225,18 @@ impl FailCheck for MacronixSecurity {
 pub struct MicronFlagStatus;
 
 impl FailCheck for MicronFlagStatus {
-    fn prepare<C: Controller>() -> Result<(), NorError> {
-        C::write(Command::bare(Opcode::ClearFlagStatus), &[])
+    fn prepare<C: Controller>(controller: &mut C) -> Result<(), NorError> {
+        controller.write(Command::bare(Opcode::ClearFlagStatus), &[])
     }
 
-    fn check<C: Controller>(_: Mutation) -> Result<(), NorError> {
+    fn check<C: Controller>(controller: &mut C, _: Mutation) -> Result<(), NorError> {
         let mut flags = [0; 1];
-        C::read(Command::bare(Opcode::ReadFlagStatus), &mut flags)?;
+        controller.read(Command::bare(Opcode::ReadFlagStatus), &mut flags)?;
         if flags[0] & FSR_ERRORS == 0 {
             return Ok(());
         }
         // Return the failure even if CLFSR fails; the next operation's `prepare` clears it again.
-        let _ = C::write(Command::bare(Opcode::ClearFlagStatus), &[]);
+        let _ = controller.write(Command::bare(Opcode::ClearFlagStatus), &[]);
         Err(NorError::Rejected)
     }
 }
@@ -243,7 +245,7 @@ impl FailCheck for MicronFlagStatus {
 pub trait NorPart {
     /// Total capacity in bytes; must be a power of two within [`Self::ADDRESSING`].
     const CAPACITY: usize;
-    /// Uniform erase sector size in bytes; must be a power of two `<= CAPACITY`.
+    /// Erase size in bytes. The supported 0x20 and 0x21 commands erase exactly 4096 bytes.
     const SECTOR: usize;
     /// Program page size in bytes; must be a power of two `<= SECTOR`.
     const PAGE: usize;
@@ -276,7 +278,7 @@ pub enum NorError {
     OutOfBounds,
     /// Controller or flash did not become ready before the timeout.
     Timeout,
-    /// Flash reported a program or erase failure (for example, a protected sector).
+    /// Write enable did not latch, or the flash reported a program or erase failure.
     Rejected,
 }
 
@@ -345,34 +347,31 @@ impl Command {
 /// commands can proceed.
 pub trait Controller {
     /// Runs `command` and reads `buf.len()` bytes (`buf` is non-empty).
-    fn read(command: Command, buf: &mut [u8]) -> Result<(), NorError>;
+    fn read(&mut self, command: Command, buf: &mut [u8]) -> Result<(), NorError>;
     /// Runs `command` and writes `data` (which may be empty).
-    fn write(command: Command, data: &[u8]) -> Result<(), NorError>;
+    fn write(&mut self, command: Command, data: &[u8]) -> Result<(), NorError>;
 }
 
-/// Stateless [`NorFlash`] wrapper over a [`Controller`], [`Pace`], and [`NorPart`].
-///
-/// Does not configure the controller; call the controller's `configure` method first.
-pub struct Nor<C, P, D>(PhantomData<(C, P, D)>);
-
-impl<C, P, D> Default for Nor<C, P, D> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<C, P, D> Nor<C, P, D> {
-    /// Creates a flash handle.
-    pub const fn new() -> Self {
-        Self(PhantomData)
-    }
+/// NOR flash owning its controller for the entire command sequence.
+pub struct Nor<C, P, D> {
+    controller: C,
+    part: PhantomData<(P, D)>,
 }
 
 impl<C: Controller, P: Pace, D: NorPart> Nor<C, P, D> {
+    /// Takes ownership of the configured controller.
+    pub const fn new(controller: C) -> Self {
+        let () = Self::GEOMETRY;
+        Self {
+            controller,
+            part: PhantomData,
+        }
+    }
+
     const GEOMETRY: () = {
         assert!(D::CAPACITY.is_power_of_two());
         assert!(D::CAPACITY as u64 <= D::ADDRESSING.reach());
-        assert!(D::SECTOR.is_power_of_two() && D::SECTOR <= D::CAPACITY);
+        assert!(D::SECTOR == 4096 && D::SECTOR <= D::CAPACITY);
         assert!(D::PAGE.is_power_of_two() && D::PAGE <= D::SECTOR);
     };
 
@@ -383,10 +382,11 @@ impl<C: Controller, P: Pace, D: NorPart> Nor<C, P, D> {
     };
 
     /// Reads the three-byte JEDEC identity (`RDID`).
-    pub fn read_id(&self) -> Result<[u8; 3], NorError> {
+    pub fn read_id(&mut self) -> Result<[u8; 3], NorError> {
         let () = Self::GEOMETRY;
         let mut id = [0; 3];
-        C::read(Command::bare(Opcode::ReadId), &mut id)?;
+        self.controller
+            .read(Command::bare(Opcode::ReadId), &mut id)?;
         Ok(id)
     }
 
@@ -394,7 +394,7 @@ impl<C: Controller, P: Pace, D: NorPart> Nor<C, P, D> {
     ///
     /// A microcontroller reset does not stop an in-progress flash erase, and a busy part
     /// ignores `RDID`, so this polls the status register until idle before reading the ID.
-    pub fn check_part(&self) -> Result<(), PartCheckError> {
+    pub fn check_part(&mut self) -> Result<(), PartCheckError> {
         let () = Self::GEOMETRY;
         self.wait_ready().map_err(PartCheckError::ReadFailed)?;
         let id = self.read_id().map_err(PartCheckError::ReadFailed)?;
@@ -405,11 +405,12 @@ impl<C: Controller, P: Pace, D: NorPart> Nor<C, P, D> {
         }
     }
 
-    fn wait_ready(&self) -> Result<(), NorError> {
+    fn wait_ready(&mut self) -> Result<(), NorError> {
         let start = P::now();
         loop {
             let mut status = [0; 1];
-            C::read(Command::bare(Opcode::ReadStatus), &mut status)?;
+            self.controller
+                .read(Command::bare(Opcode::ReadStatus), &mut status)?;
             if status[0] & SR_WIP == 0 {
                 return Ok(());
             }
@@ -420,13 +421,26 @@ impl<C: Controller, P: Pace, D: NorPart> Nor<C, P, D> {
         }
     }
 
-    fn mutate(&self, command: Command, data: &[u8], mutation: Mutation) -> Result<(), NorError> {
+    fn mutate(
+        &mut self,
+        command: Command,
+        data: &[u8],
+        mutation: Mutation,
+    ) -> Result<(), NorError> {
         self.wait_ready()?;
-        D::Fail::prepare::<C>()?;
-        C::write(Command::bare(Opcode::WriteEnable), &[])?;
-        C::write(command, data)?;
+        D::Fail::prepare(&mut self.controller)?;
+        self.controller
+            .write(Command::bare(Opcode::WriteEnable), &[])?;
+        // A completed transfer does not mean the part accepted WREN.
+        let mut status = [0; 1];
+        self.controller
+            .read(Command::bare(Opcode::ReadStatus), &mut status)?;
+        if status[0] & SR_WEL == 0 {
+            return Err(NorError::Rejected);
+        }
+        self.controller.write(command, data)?;
         self.wait_ready()?;
-        D::Fail::check::<C>(mutation)
+        D::Fail::check(&mut self.controller, mutation)
     }
 }
 
@@ -444,7 +458,7 @@ impl<C: Controller, P: Pace, D: NorPart> ReadNorFlash for Nor<C, P, D> {
         }
         // A prior timeout can leave the flash busy, and a busy part ignores reads.
         self.wait_ready()?;
-        C::read(
+        self.controller.read(
             Command::at(D::ADDRESSING.read(), offset, D::ADDRESSING),
             bytes,
         )
