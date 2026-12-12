@@ -1,0 +1,10 @@
+[package]
+name = "stm32-xspi-nor"
+version = "0.1.0"
+edition = "2024"
+description = "embedded-storage serial xSPI NOR flash parts on STM32"
+license = "Apache-2.0"
+
+[dependencies]
+embedded-storage = "0.3"
+stm32h7 = { version = "0.15", default-features = false, features = ["stm32h735"], optional = true }
