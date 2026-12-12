@@ -60,8 +60,6 @@ trait ConfigRegisters {
     fn write_dcr1(&mut self, devsize: u8, csht: u8);
     fn write_dcr2(&mut self, prescaler: u8);
     fn clear_dummy_cycles(&mut self);
-    /// `DCR3` and `DCR4` back to their reset values: no chip-select boundary, transfer
-    /// limit or refresh. This driver doesn't use them, but an earlier owner may have.
     fn reset_boundary_and_refresh(&mut self);
     fn enable(&mut self);
 }
@@ -119,8 +117,7 @@ impl ConfigRegisters for Registers {
     }
 }
 
-/// Leaves the configuration registers untouched on timeout because they may only be
-/// modified while idle.
+/// Leaves configuration registers untouched on timeout (modifiable only while idle).
 fn configure_with<D: NorPart>(
     regs: &mut impl ConfigRegisters,
     prescaler: u8,
@@ -133,7 +130,7 @@ fn configure_with<D: NorPart>(
     regs.disable();
     regs.write_dcr1(devsize, CSHT);
     regs.write_dcr2(prescaler);
-    // A previous memory-mapped read may have used dummy clocks.
+    // Clear prior owner state (dummy clocks, boundary, refresh).
     regs.clear_dummy_cycles();
     regs.reset_boundary_and_refresh();
     regs.enable();
@@ -159,11 +156,9 @@ impl Octospi1 {
     /// Configures OCTOSPI1 for part `D` in single-line indirect mode with bus clock
     /// `kernel_clock / (prescaler + 1)`.
     ///
-    /// Aborts any active or memory-mapped transfer, then writes `DCR1` and `DCR2`, clears
-    /// `TCR.DCYC` and resets `DCR3` and `DCR4`, so settings an earlier owner left behind
-    /// don't carry over. `TCR`'s sampling settings are kept. Clocks and pins must already
-    /// be configured. Returns [`NorError::Timeout`] if the controller remains busy after
-    /// aborting, leaving every register unchanged.
+    /// Aborts any active or memory-mapped transfer before configuring `DCR1`–`DCR4` and clearing
+    /// `TCR.DCYC` (preserving other `TCR` sampling fields). Clocks and pins must already be
+    /// configured. Returns [`NorError::Timeout`] if still busy, leaving registers unchanged.
     ///
     /// # Safety
     ///

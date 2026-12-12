@@ -38,10 +38,7 @@ struct Dcr;
 
 impl Dcr {
     const FSIZE_SHIFT: u32 = 16;
-    /// `CSHT`: eight cycles of chip-select high between commands, the field's most. The
-    /// MT25Q family needs 50 ns after a command other than a read (tSHSL2, MT25QL512ABB
-    /// datasheet Rev. F, AC Characteristics); eight cycles give that for a bus clock up
-    /// to 160 MHz, and 148 ns at 54 MHz.
+    /// `CSHT`: 8 cycles (max), meeting 50 ns `tSHSL2` up to 160 MHz.
     const CSHT_8: u32 = 7 << 8;
 }
 
