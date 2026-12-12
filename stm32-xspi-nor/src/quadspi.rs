@@ -38,8 +38,11 @@ struct Dcr;
 
 impl Dcr {
     const FSIZE_SHIFT: u32 = 16;
-    /// `CSHT`: two cycles of chip-select high between commands.
-    const CSHT_2: u32 = 1 << 8;
+    /// `CSHT`: eight cycles of chip-select high between commands, the field's most. The
+    /// MT25Q family needs 50 ns after a command other than a read (tSHSL2, MT25QL512ABB
+    /// datasheet Rev. F, AC Characteristics); eight cycles give that for a bus clock up
+    /// to 160 MHz, and 148 ns at 54 MHz.
+    const CSHT_8: u32 = 7 << 8;
 }
 
 #[derive(Copy, Clone)]
@@ -169,7 +172,7 @@ impl<const BASE: usize> Quadspi<BASE> {
         // SAFETY: 32-bit MMIO accesses to QUADSPI CR/DCR at BASE under exclusive ownership per module docs.
         unsafe {
             write_volatile(cr, 0);
-            write_volatile(Self::reg(Reg::Dcr), fsize << Dcr::FSIZE_SHIFT | Dcr::CSHT_2);
+            write_volatile(Self::reg(Reg::Dcr), fsize << Dcr::FSIZE_SHIFT | Dcr::CSHT_8);
             write_volatile(cr, u32::from(prescaler) << Cr::PRESCALER_SHIFT | Cr::EN);
         }
         Ok(Self { _private: () })
