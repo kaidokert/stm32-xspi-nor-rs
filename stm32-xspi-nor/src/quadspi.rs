@@ -1,4 +1,4 @@
-//! STM32 QUADSPI (F7, L4) in single-line indirect mode using direct MMIO register access.
+//! STM32 QUADSPI (F7, L4) driver using direct MMIO register access.
 //!
 //! Clocks and GPIO alternate functions must be configured before calling [`Quadspi::configure`].
 //! Assumes `BASE` points to an STM32 QUADSPI register block with exclusive peripheral ownership.
@@ -140,8 +140,7 @@ pub struct Quadspi<const BASE: usize> {
 pub type QuadspiA0001000 = Quadspi<0xA000_1000>;
 
 impl<const BASE: usize> Quadspi<BASE> {
-    /// Configures QUADSPI for part `D` in single-line indirect mode with bus clock
-    /// `kernel_clock / (prescaler + 1)`.
+    /// Configures QUADSPI for part `D` with bus clock `kernel_clock / (prescaler + 1)`.
     ///
     /// Aborts any active or memory-mapped transfer before modifying `DCR` and `CR`.
     /// Clocks and pins must already be configured. Returns [`NorError::Timeout`] if the
@@ -220,8 +219,8 @@ impl<const BASE: usize> Quadspi<BASE> {
         Err(NorError::Timeout)
     }
 
-    /// Starts one indirect command (`CCR` triggers with no address and no write data;
-    /// `AR` triggers with an address; the first `DR` byte triggers indirect writes with data).
+    /// Starts one command (`CCR` triggers with no address and no write data; `AR` triggers
+    /// with an address; the first `DR` byte triggers writes with data).
     fn start(command: Command, mode: Fmode, data_len: usize) -> Result<(), NorError> {
         let dl = if data_len != 0 {
             Some(u32::try_from(data_len - 1).map_err(|_| NorError::OutOfBounds)?)

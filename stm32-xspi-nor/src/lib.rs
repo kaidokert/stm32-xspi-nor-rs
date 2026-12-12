@@ -10,7 +10,7 @@
 //! `embedded-storage` NOR flash driver for serial NOR parts on STM32 QUADSPI (F7, L4)
 //! and OCTOSPI (H735) in single-line (1-1-1) indirect mode.
 //!
-//! [`Controller`] executes a single indirect-mode transfer: [`quadspi`] accesses the
+//! [`Controller`] executes one bus transfer: [`quadspi`] accesses the
 //! F7/L4 QUADSPI register block directly, and `octospi` (enabled with the `octospi-h735`
 //! feature) drives STM32H735 OCTOSPI1 through the `stm32h7` PAC. [`Nor`] implements the
 //! flash protocol: JEDEC ID check, status polling, page-split programming, sector erase,
@@ -314,7 +314,7 @@ impl From<NorFlashErrorKind> for NorError {
     }
 }
 
-/// Single-line indirect-mode command consisting of an instruction and optional address.
+/// Bus command consisting of an instruction and optional address.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct Command {
     /// Opcode transmitted during the instruction phase.
@@ -341,7 +341,7 @@ impl Command {
     }
 }
 
-/// Low-level controller executing single-line indirect-mode transfers.
+/// Low-level controller executing flash bus transfers.
 ///
 /// Implementations bound every status poll and abort any timed-out command so later
 /// commands can proceed.
