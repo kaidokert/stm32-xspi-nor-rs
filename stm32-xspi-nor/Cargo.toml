@@ -2,9 +2,22 @@
 name = "stm32-xspi-nor"
 version = "0.1.0"
 edition = "2024"
-description = "embedded-storage serial xSPI NOR flash parts on STM32"
+rust-version = "1.93"
 license = "Apache-2.0"
+authors = ["kaidokert <kaidokert@gmail.com>"]
+description = "embedded-storage NOR flash driver for STM32 QUADSPI and OCTOSPI in single-line indirect mode"
+readme = "../README.md"
+repository = "https://github.com/kaidokert/stm32-xspi-nor-rs"
+keywords = ["no-std", "embedded-storage", "stm32", "nor-flash", "qspi"]
+categories = ["embedded", "no-std", "no-std::no-alloc", "hardware-support"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+octospi-h735 = ["dep:stm32h7"]
 
 [dependencies]
 embedded-storage = "0.3"
-stm32h7 = { version = "0.15", default-features = false, features = ["stm32h735"], optional = true }
+stm32h7 = { version = "0.15.1", default-features = false, features = ["stm32h735"], optional = true }

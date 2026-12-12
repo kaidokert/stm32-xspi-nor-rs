@@ -1,0 +1,107 @@
+name: Rust
+
+on:
+  push:
+    branches:
+      - main
+      - "feature/**"
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: rustfmt, clippy
+    - uses: Swatinem/rust-cache@v2
+    # Equivalent to pre-commit/action@v3.0.1 without its Node 20 actions/cache@v4 pin.
+    - run: pipx install pre-commit
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/pre-commit
+        key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+    - run: pre-commit run --show-diff-on-failure --color=always --all-files
+
+  stm32-xspi-nor:
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain:
+          - "1.93.0"
+          - stable
+          - nightly
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ matrix.toolchain }}
+        components: clippy
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ matrix.toolchain }}
+    - name: Clippy
+      if: matrix.toolchain != 'nightly'
+      run: |
+        cargo clippy --manifest-path=stm32-xspi-nor/Cargo.toml --all-targets -- -D warnings
+        cargo clippy --manifest-path=stm32-xspi-nor/Cargo.toml --all-targets --all-features -- -D warnings
+    - name: Build
+      run: |
+        cargo build --manifest-path=stm32-xspi-nor/Cargo.toml --verbose
+        cargo build --manifest-path=stm32-xspi-nor/Cargo.toml --all-features --verbose
+    - name: Test
+      run: |
+        cargo test --manifest-path=stm32-xspi-nor/Cargo.toml
+        cargo test --manifest-path=stm32-xspi-nor/Cargo.toml --all-features
+    - name: Doc
+      if: matrix.toolchain != 'nightly'
+      env:
+        RUSTDOCFLAGS: -D warnings
+      run: |
+        cargo doc --manifest-path=stm32-xspi-nor/Cargo.toml --no-deps
+        cargo doc --manifest-path=stm32-xspi-nor/Cargo.toml --no-deps --all-features
+
+  no-std:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - thumbv7em-none-eabi
+          - thumbv7em-none-eabihf
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ matrix.target }}
+        components: clippy
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: no-std-${{ matrix.target }}
+    - name: Clippy (no_std)
+      run: |
+        cargo clippy --manifest-path=stm32-xspi-nor/Cargo.toml --target ${{ matrix.target }} -- -D warnings
+        cargo clippy --manifest-path=stm32-xspi-nor/Cargo.toml --target ${{ matrix.target }} --all-features -- -D warnings
+    - name: Build (no_std)
+      run: |
+        cargo build --manifest-path=stm32-xspi-nor/Cargo.toml --target ${{ matrix.target }} --verbose
+        cargo build --manifest-path=stm32-xspi-nor/Cargo.toml --target ${{ matrix.target }} --all-features --verbose
