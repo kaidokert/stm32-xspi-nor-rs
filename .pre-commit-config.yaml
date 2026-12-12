@@ -1,0 +1,33 @@
+repos:
+- repo: https://github.com/pre-commit/pre-commit-hooks
+  rev: v6.0.0
+  hooks:
+  -   id: trailing-whitespace
+  -   id: end-of-file-fixer
+  -   id: check-added-large-files
+  -   id: check-merge-conflict
+  -   id: check-yaml
+  -   id: check-toml
+  -   id: mixed-line-ending
+      args: ["--fix=lf"]
+
+- repo: local
+  hooks:
+  -   id: stm32-xspi-nor-fmt
+      name: fmt stm32-xspi-nor
+      entry: cargo fmt --manifest-path=stm32-xspi-nor/Cargo.toml
+      language: system
+      pass_filenames: false
+      files: ^stm32-xspi-nor/.*\.rs$
+  -   id: stm32-xspi-nor-clippy
+      name: clippy stm32-xspi-nor
+      entry: cargo clippy --manifest-path=stm32-xspi-nor/Cargo.toml --all-targets -- -D warnings
+      language: system
+      pass_filenames: false
+      files: ^(Cargo\.toml|stm32-xspi-nor/.*\.(rs|toml))$
+  -   id: stm32-xspi-nor-clippy-all-features
+      name: clippy stm32-xspi-nor (all-features)
+      entry: cargo clippy --manifest-path=stm32-xspi-nor/Cargo.toml --all-targets --all-features -- -D warnings
+      language: system
+      pass_filenames: false
+      files: ^(Cargo\.toml|stm32-xspi-nor/.*\.(rs|toml))$

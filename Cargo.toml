@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "stm32-xspi-nor",
+]
+default-members = ["stm32-xspi-nor"]
+resolver = "3"
