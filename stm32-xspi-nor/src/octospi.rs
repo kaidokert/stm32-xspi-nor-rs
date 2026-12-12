@@ -60,6 +60,7 @@ trait ConfigRegisters {
     fn write_dcr1(&mut self, devsize: u8, csht: u8);
     fn write_dcr2(&mut self, prescaler: u8);
     fn clear_dummy_cycles(&mut self);
+    fn reset_boundary_and_refresh(&mut self);
     fn enable(&mut self);
 }
 
@@ -106,12 +107,17 @@ impl ConfigRegisters for Registers {
         regs().tcr.modify(|_, w| unsafe { w.dcyc().bits(0) });
     }
 
+    fn reset_boundary_and_refresh(&mut self) {
+        regs().dcr3.reset();
+        regs().dcr4.reset();
+    }
+
     fn enable(&mut self) {
         regs().cr.write(|w| w.en().set_bit());
     }
 }
 
-/// Leaves `DCR1`/`DCR2` untouched on timeout because they may only be modified while idle.
+/// Leaves configuration registers untouched on timeout (modifiable only while idle).
 fn configure_with<D: NorPart>(
     regs: &mut impl ConfigRegisters,
     prescaler: u8,
@@ -124,8 +130,9 @@ fn configure_with<D: NorPart>(
     regs.disable();
     regs.write_dcr1(devsize, CSHT);
     regs.write_dcr2(prescaler);
-    // A previous memory-mapped read may have used dummy clocks.
+    // Clear prior owner state (dummy clocks, boundary, refresh).
     regs.clear_dummy_cycles();
+    regs.reset_boundary_and_refresh();
     regs.enable();
     Ok(())
 }
@@ -149,9 +156,9 @@ impl Octospi1 {
     /// Configures OCTOSPI1 for part `D` in single-line indirect mode with bus clock
     /// `kernel_clock / (prescaler + 1)`.
     ///
-    /// Aborts any active or memory-mapped transfer before modifying `DCR1` and `DCR2`.
-    /// Clocks and pins must already be configured. Returns [`NorError::Timeout`] if the
-    /// controller remains busy after aborting, leaving `DCR1` and `DCR2` unchanged.
+    /// Aborts any active or memory-mapped transfer before configuring `DCR1`–`DCR4` and clearing
+    /// `TCR.DCYC` (preserving other `TCR` sampling fields). Clocks and pins must already be
+    /// configured. Returns [`NorError::Timeout`] if still busy, leaving registers unchanged.
     ///
     /// # Safety
     ///
@@ -285,6 +292,7 @@ mod tests {
         Dcr1 { devsize: u8, csht: u8 },
         Dcr2 { prescaler: u8 },
         ClearDummyCycles,
+        ResetBoundaryAndRefresh,
         Enable,
     }
 
@@ -323,6 +331,10 @@ mod tests {
             self.tcr &= !0x1f;
         }
 
+        fn reset_boundary_and_refresh(&mut self) {
+            self.steps.push(Step::ResetBoundaryAndRefresh);
+        }
+
         fn enable(&mut self) {
             self.steps.push(Step::Enable);
         }
@@ -341,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn configure_aborts_then_sets_the_parts_size_and_prescaler_while_disabled() {
+    fn configure_aborts_then_sets_size_prescaler_and_resets_owner_state_while_disabled() {
         let (result, steps) = run(3, 7);
         assert_eq!(result, Ok(()));
         assert_eq!(
@@ -356,6 +368,7 @@ mod tests {
                 },
                 Step::Dcr2 { prescaler: 7 },
                 Step::ClearDummyCycles,
+                Step::ResetBoundaryAndRefresh,
                 Step::Enable,
             ]
         );
